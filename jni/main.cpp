@@ -13,7 +13,6 @@ MYMODCFG(local.npcdialogue, NpcDialogue, 1.0, user)
 struct CVector { float x, y, z; };
 typedef uint8_t (*Bool1_t)(void*);
 typedef uint8_t (*Bool2_t)(void*, uint8_t);
-typedef uint8_t (*Duck_t)(void*, void*);
 typedef void*   (*GetPad_t)(int);
 typedef int     (*GetRef_t)(void*);
 typedef void*   (*GetPedH_t)(int);
@@ -25,16 +24,20 @@ typedef void*   (*TurnFace_t)(void*, void*, float, float);
 typedef void*   (*KillPed_t)(void*, void*, int, uint32_t, uint32_t, uint32_t, int);
 typedef void*   (*Flee_t)(void*, void*, bool, float, int, int, float);
 typedef void    (*SetTask_t)(void*, void*, int, bool);
+typedef void    (*EndConv_t)();
 
-static Bool1_t IsAlive, JumpDown, SprintDown;
+static Bool1_t IsAlive, SprintDown, YesDown, NoDown;
 static Bool2_t GetTarget;
-static Duck_t DuckDown;
 static GetPad_t GetPad; static GetRef_t GetPedRef; static GetPedH_t GetPedH;
 static AddMsgQ_t AddMsgQ; static Help_t SetHelp; static FindTask_t FindActiveTask;
 static TaskNew_t TaskNew; static TurnFace_t TurnFaceC; static KillPed_t KillPedC; static Flee_t FleeC;
 static SetTask_t SetTask;
+static EndConv_t EndP2PConv = nullptr;
 static uint32_t *g_timeMs = nullptr, g_vtHate = 0, g_vtDislike = 0;
 static uint8_t** g_pedPool = nullptr;
+static void** g_p2pPed = nullptr;
+static int* g_p2pState = nullptr;
+static uint32_t* g_p2pStart = nullptr;
 
 static void* g_lastPlayer = nullptr;
 static uint32_t g_prevT = 0, g_lastHint = 0;
@@ -64,6 +67,11 @@ static inline uint8_t* Veh(void* p) { return *(uint8_t**)((uint8_t*)p + 0x590); 
 static void GivePrimary(void* p, void* t) {
     uint8_t* in = *(uint8_t**)((uint8_t*)p + 0x440);
     if(in && t) SetTask(in + 4, t, 3, false);
+}
+
+static void CloseDialog() {
+    g_dlgNpcRef = 0;
+    if(EndP2PConv) EndP2PConv();
 }
 
 static int GetPersonality(void* npc) {
@@ -104,6 +112,12 @@ static void StartDialog(void* self, uint8_t* npc, uint32_t now) {
     g_dlgStage = 1;
     g_dlgMs = now;
 
+    if(g_p2pPed && g_p2pState && g_p2pStart) {
+        *g_p2pPed = npc;
+        *g_p2pState = 2;
+        *g_p2pStart = now;
+    }
+
     void* t = TaskNew(0x80);
     if(t) { TurnFaceC(t, self, 4.0f, 0.2f); GivePrimary(npc, t); }
 
@@ -113,7 +127,7 @@ static void StartDialog(void* self, uint8_t* npc, uint32_t now) {
     else if(g_dlgPers == 3) Sub("FOLGADO: Ta olhando o que, otario? Perdeu alguma coisa?");
     else                    Sub("GANGUE RIVAL: Voce ta na area errada, Grove! Fala logo!");
 
-    Say("[PULAR] Amigavel  |  [CORRER] Firme/Tregua  |  [AGACHAR] Provocar", 6000);
+    Say("[POLEGAR] Amigavel  |  [CORRER] Neutro/Tregua  |  [DEDO] Rude", 6000);
 }
 
 static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
@@ -121,7 +135,7 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
         if(choice == 1)      Sub("PARCEIRO GROVE: Isso ai mano! Grove Street pra sempre!");
         else if(choice == 2) Sub("PARCEIRO GROVE: Pode deixar, tamo de olho nos Ballas!");
         else                 Sub("PARCEIRO GROVE: Calma CJ, ta estressado hoje hein!");
-        g_dlgNpcRef = 0; return;
+        CloseDialog(); return;
     }
     if(g_dlgPers == 1) {
         if(choice == 1)      Sub("MORADOR: Valeu! Tenha um otimo dia pela cidade.");
@@ -130,7 +144,7 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
             Sub("MORADOR: Que grosseria! To saindo fora!");
             void* t = TaskNew(0x80); if(t) { FleeC(t, self, true, 50.0f, 10000, 0, 0.0f); GivePrimary(npc, t); }
         }
-        g_dlgNpcRef = 0; return;
+        CloseDialog(); return;
     }
     if(g_dlgPers == 2) {
         if(choice == 1)      Sub("NPC NERVOSO: Ufa... achei que ia me assaltar. Valeu.");
@@ -139,7 +153,7 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
             Sub("NPC NERVOSO: Socorro! Sai de perto de mim!");
             void* t = TaskNew(0x80); if(t) { FleeC(t, self, true, 60.0f, 12000, 0, 0.0f); GivePrimary(npc, t); }
         }
-        g_dlgNpcRef = 0; return;
+        CloseDialog(); return;
     }
     if(g_dlgPers == 3) {
         if(choice == 2) {
@@ -147,12 +161,12 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
             Sub("FOLGADO: Hum... voce tem postura. Fica de boa ai.");
             Say("Tregua temporaria fechada (60s)!");
         } else if(choice == 1) {
-            Sub("FOLGADO: Ta pedindo desculpa? Sai andando entao, fracote.");
+            Sub("FOLGADO: Ta querendo ser simpatico? Sai andando entao.");
         } else {
             Sub("FOLGADO: Agora voce pediu, seu merda!");
             void* t = TaskNew(0x90); if(t) { KillPedC(t, self, -1, 0, 0, 0, 1); GivePrimary(npc, t); }
         }
-        g_dlgNpcRef = 0; return;
+        CloseDialog(); return;
     }
 
     // Gangue Rival: 2 etapas para negociar tregua
@@ -160,12 +174,12 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
         if(choice == 2) {
             g_dlgStage = 2; g_dlgMs = now;
             Sub("GANGUE RIVAL: Tregua? Por que eu confiaria num Grove?");
-            Say("[PULAR] Negocios acima da guerra  |  [CORRER] Sem tiroteio hoje  |  [AGACHAR] Esquece");
+            Say("[POLEGAR] Sem tiroteio hoje  |  [CORRER] Negocios primeiro  |  [DEDO] Esquece");
             return;
         }
         Sub("GANGUE RIVAL: Nao queremos papo com voce! Pega ele!");
         void* t = TaskNew(0x90); if(t) { KillPedC(t, self, -1, 0, 0, 0, 1); GivePrimary(npc, t); }
-        g_dlgNpcRef = 0; return;
+        CloseDialog(); return;
     }
     if(choice == 1 || choice == 2) {
         g_truceType = PedType(npc); g_truceUntil = now + TRUCE_MS;
@@ -175,7 +189,7 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
         Sub("GANGUE RIVAL: Entao vai morrer aqui mesmo!");
         void* t = TaskNew(0x90); if(t) { KillPedC(t, self, -1, 0, 0, 0, 1); GivePrimary(npc, t); }
     }
-    g_dlgNpcRef = 0;
+    CloseDialog();
 }
 
 DECL_HOOK(uint8_t, AcqEvent_AffectsPed, void* self, void* ped)
@@ -194,7 +208,7 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     PlayerPed_ProcessControl(self);
     uint32_t now = *g_timeMs;
     if(self != g_lastPlayer || now < g_prevT) {
-        g_lastPlayer = self; g_prevT = now; g_dlgNpcRef = 0; g_truceType = -1; g_truceUntil = 0;
+        g_lastPlayer = self; g_prevT = now; CloseDialog(); g_truceType = -1; g_truceUntil = 0;
         return;
     }
     g_prevT = now;
@@ -220,20 +234,22 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
         }
     }
 
-    if(Veh(self)) { g_dlgNpcRef = 0; return; }
+    if(Veh(self)) { CloseDialog(); return; }
     void* pad = GetPad(0); if(!pad) return;
 
     if(g_dlgNpcRef) {
         uint8_t* npc = (uint8_t*)GetPedH(g_dlgNpcRef);
-        if(!npc || !IsAlive(npc) || (now - g_dlgMs > DIALOG_TOUT)) { g_dlgNpcRef = 0; return; }
+        if(!npc || !IsAlive(npc) || (now - g_dlgMs > DIALOG_TOUT)) { CloseDialog(); return; }
         CVector a, b; GetPos(self, &a); GetPos(npc, &b);
         float dx = a.x-b.x, dy = a.y-b.y;
-        if(dx*dx + dy*dy > 64.0f) { g_dlgNpcRef = 0; return; }
+        if(dx*dx + dy*dy > 64.0f) { CloseDialog(); return; }
+
+        if(g_p2pPed && g_p2pState) { *g_p2pPed = npc; *g_p2pState = 2; }
 
         int ch = 0;
-        if(JumpDown(pad)) ch = 1;
+        if(YesDown(pad)) ch = 1;
         else if(SprintDown(pad)) ch = 2;
-        else if(DuckDown(pad, self)) ch = 3;
+        else if(NoDown(pad)) ch = 3;
         if(ch) HandleChoice(self, npc, ch, now);
         return;
     }
@@ -241,8 +257,8 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     if(GetTarget(pad, false)) {
         uint8_t* npc = FindTalkTarget(self);
         if(npc) {
-            if(JumpDown(pad)) StartDialog(self, npc, now);
-            else if(now - g_lastHint > 3500) { Say("Mire e aperte PULAR para conversar."); g_lastHint = now; }
+            if(SprintDown(pad)) StartDialog(self, npc, now);
+            else if(now - g_lastHint > 3500) { Say("Lock-on: aperte CORRER para conversar."); g_lastHint = now; }
         }
     }
 }
@@ -254,9 +270,9 @@ extern "C" void OnModLoad()
     SYM(IsAlive, Bool1_t, "_ZNK4CPed7IsAliveEv");
     SYM(GetPad, GetPad_t, "_ZN4CPad6GetPadEi");
     SYM(GetTarget, Bool2_t, "_ZN4CPad9GetTargetEb");
-    SYM(JumpDown, Bool1_t, "_ZN4CPad12JumpJustDownEv");
     SYM(SprintDown, Bool1_t, "_ZN4CPad14SprintJustDownEv");
-    SYM(DuckDown, Duck_t, "_ZN4CPad12DuckJustDownEP4CPed");
+    SYM(YesDown, Bool1_t, "_ZN4CPad23ConversationYesJustDownEv");
+    SYM(NoDown, Bool1_t, "_ZN4CPad22ConversationNoJustDownEv");
     SYM(GetPedRef, GetRef_t, "_ZN6CPools9GetPedRefEP4CPed");
     SYM(GetPedH, GetPedH_t, "_ZN6CPools6GetPedEi");
     SYM(AddMsgQ, AddMsgQ_t, "_ZN9CMessages15AddMessageJumpQEPKcPtjtb");
@@ -267,8 +283,12 @@ extern "C" void OnModLoad()
     SYM(KillPedC, KillPed_t, "_ZN25CTaskComplexKillPedOnFootC1EP4CPedijjji");
     SYM(FleeC, Flee_t, "_ZN27CTaskComplexSmartFleeEntityC1EP7CEntitybfiif");
     SYM(SetTask, SetTask_t, "_ZN12CTaskManager7SetTaskEP5CTaskib");
+    SYM(EndP2PConv, EndConv_t, "_ZN25CPedToPlayerConversations15EndConversationEv");
     SYM(g_timeMs, uint32_t*, "_ZN6CTimer22m_snTimeInMillisecondsE");
     SYM(g_pedPool, uint8_t**, "_ZN6CPools11ms_pPedPoolE");
+    SYM(g_p2pPed, void**, "_ZN25CPedToPlayerConversations6m_pPedE");
+    SYM(g_p2pState, int*, "_ZN25CPedToPlayerConversations7m_StateE");
+    SYM(g_p2pStart, uint32_t*, "_ZN25CPedToPlayerConversations11m_StartTimeE");
     uint32_t vtH = (uint32_t)aml->GetSym(h, "_ZTV25CEventAcquaintancePedHate");
     uint32_t vtD = (uint32_t)aml->GetSym(h, "_ZTV28CEventAcquaintancePedDislike");
     if(!vtH || !vtD) return; g_vtHate = vtH + 8; g_vtDislike = vtD + 8;
