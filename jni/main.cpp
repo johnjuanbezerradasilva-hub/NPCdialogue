@@ -42,11 +42,11 @@ static uint32_t* g_p2pStart = nullptr;
 static void* g_lastPlayer = nullptr;
 static uint32_t g_prevT = 0, g_lastHint = 0;
 
-// Personalidade: 0=Grove, 1=Gentil, 2=Nervoso, 3=Arrogante/Criminoso, 4=GangueRival
 static int g_dlgNpcRef = 0, g_dlgPers = 0, g_dlgStage = 0;
 static uint32_t g_dlgMs = 0;
 static int g_truceType = -1;
 static uint32_t g_truceUntil = 0;
+static bool g_previewConv = false;
 
 static void ToW(const char* s, uint16_t* w, int mx) {
     int i = 0; for(; s[i] && i < mx - 1; ++i) w[i] = (uint16_t)(uint8_t)s[i]; w[i] = 0;
@@ -70,15 +70,15 @@ static void GivePrimary(void* p, void* t) {
 }
 
 static void CloseDialog() {
-    g_dlgNpcRef = 0;
+    g_dlgNpcRef = 0; g_previewConv = false;
     if(EndP2PConv) EndP2PConv();
 }
 
 static int GetPersonality(void* npc) {
     int pt = PedType(npc);
-    if(pt == 8) return 0; // Grove
-    if(pt == 7 || (pt >= 9 && pt <= 16)) return 4; // Gangue rival
-    if(pt == 19 || pt == 20 || pt == 21) return 3; // Street criminals
+    if(pt == 8) return 0;
+    if(pt == 7 || (pt >= 9 && pt <= 16)) return 4;
+    if(pt == 19 || pt == 20 || pt == 21) return 3;
     int r = GetPedRef(npc) % 3;
     return (r == 0) ? 1 : (r == 1 ? 2 : 3);
 }
@@ -111,11 +111,10 @@ static void StartDialog(void* self, uint8_t* npc, uint32_t now) {
     g_dlgPers = GetPersonality(npc);
     g_dlgStage = 1;
     g_dlgMs = now;
+    g_previewConv = false;
 
     if(g_p2pPed && g_p2pState && g_p2pStart) {
-        *g_p2pPed = npc;
-        *g_p2pState = 2;
-        *g_p2pStart = now;
+        *g_p2pPed = npc; *g_p2pState = 2; *g_p2pStart = now;
     }
 
     void* t = TaskNew(0x80);
@@ -169,7 +168,6 @@ static void HandleChoice(void* self, uint8_t* npc, int choice, uint32_t now) {
         CloseDialog(); return;
     }
 
-    // Gangue Rival: 2 etapas para negociar tregua
     if(g_dlgStage == 1) {
         if(choice == 2) {
             g_dlgStage = 2; g_dlgMs = now;
@@ -257,9 +255,14 @@ DECL_HOOKv(PlayerPed_ProcessControl, void* self)
     if(GetTarget(pad, false)) {
         uint8_t* npc = FindTalkTarget(self);
         if(npc) {
-            if(SprintDown(pad)) StartDialog(self, npc, now);
-            else if(now - g_lastHint > 3500) { Say("Lock-on: aperte CORRER para conversar."); g_lastHint = now; }
-        }
+            if(g_p2pPed && g_p2pState && g_p2pStart) {
+                *g_p2pPed = npc; *g_p2pState = 2; *g_p2pStart = now; g_previewConv = true;
+            }
+            if(YesDown(pad)) StartDialog(self, npc, now);
+            else if(now - g_lastHint > 3500) { Say("Aperte o POLEGAR PRA CIMA para conversar."); g_lastHint = now; }
+        } else if(g_previewConv) { CloseDialog(); }
+    } else if(g_previewConv) {
+        CloseDialog();
     }
 }
 
@@ -295,4 +298,4 @@ extern "C" void OnModLoad()
 
     HOOKSYM(AcqEvent_AffectsPed, h, "_ZNK21CEventAcquaintancePed10AffectsPedEP4CPed");
     HOOKSYM(PlayerPed_ProcessControl, h, "_ZN10CPlayerPed14ProcessControlEv");
-}
+    }
